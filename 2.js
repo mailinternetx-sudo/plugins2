@@ -11,10 +11,15 @@
  *  3) Каталог парсеров (по мотивам LME PubTorr) — выбор Jackett/Prowlarr
  *     парсера из списка с проверкой доступности и записью в штатные
  *     ключи Lampa (jackett_url / jackett_key / parser_torrent_type).
- *  4) Lumio (бывший plugin2, v1.26.0) — онлайн-просмотр через Lampac:
- *     кнопка на карточке, выбор источника/озвучки/серии, RCH.
+ *  4) Lumio (бывший plugin2, v1.26.0) — онлайн-просмотр через Lampac.
+ *  5) TMDB Discover: отдельные каталоги бесплатных/рекламных фильмов,
+ *     сериалов, российских проектов и аниме (регион MD по умолчанию).
+ *  6) Поиск по TMDB + Kinopoisk (объединение результатов на Worker).
+ *  7) Дополнения webOS: выборочная загрузка совместимых модулей
+ *     Skip Intro, Adaptive Subtitles, Etor, Cardify, Rating,
+ *     TorrServer Settings и магазина LampaPlugins.
  *
- * Всё работает в одном файле, ставится как один плагин.
+ * Внешние дополнения загружаются только по выбору пользователя.
  * ВАЖНО: если отдельно установлен старый plugin2 (Lumio) — удалите его
  * из списка плагинов, иначе будет работать только тот, что загрузился первым.
  */
@@ -36,6 +41,11 @@
     var CONFIG = {
         // Включить модуль онлайн-просмотра Lumio
         lumio: true,
+        // Регион TMDB для каталога легально бесплатного/рекламного контента.
+        // Можно изменить на RU, US, GB и т. п. при наличии провайдеров в регионе.
+        watchRegion: 'MD',
+        // Новые TMDB-каталоги; каждый можно отключить независимо.
+        tmdbFreeCatalogs: true,
         // БЕЗОПАСНАЯ СБОРКА: телеметрия, eval, RCH (websocket + чужой скрипт)
         // и отправка ключа kit удалены из кода — флагами не включаются.
         debug: false
@@ -52,7 +62,13 @@
         { title: 'Русские сериалы',              url: 'tv_shows_ru',          method: 'tv',    page_size_preview: 15, page_size: 15 },
         { title: 'Русские детективные сериалы',  url: 'russian_detective_tv', method: 'tv',    page_size_preview: 60, page_size: 60 },
         { title: 'Телевизор',                    url: 'televizor',            method: 'tv',    page_size_preview: 15, page_size: 15 },
-        { title: 'Юмор',                         url: 'humor',                method: 'tv',    page_size_preview: 15, page_size: 15 }
+        { title: 'Юмор',                         url: 'humor',                method: 'tv',    page_size_preview: 15, page_size: 15 },
+        // TMDB Discover: только предложения с типом free/ads для выбранного региона.
+        { title: 'Бесплатные фильмы',             url: 'free_movies',           method: 'movie', page_size_preview: 15, page_size: 20, tmdbFree: true },
+        { title: 'Бесплатные сериалы',            url: 'free_tv',               method: 'tv',    page_size_preview: 15, page_size: 20, tmdbFree: true },
+        { title: 'Российские бесплатные фильмы',  url: 'ru_free_movies',        method: 'movie', page_size_preview: 15, page_size: 20, tmdbFree: true },
+        { title: 'Российские бесплатные сериалы', url: 'ru_free_tv',            method: 'tv',    page_size_preview: 15, page_size: 20, tmdbFree: true },
+        { title: 'Бесплатное аниме',              url: 'anime_free',            method: 'movie', page_size_preview: 15, page_size: 20, tmdbFree: true }
     ];
 
     // ================================================================
@@ -302,7 +318,9 @@
 
             CATEGORIES.forEach(function (cat, idx) {
                 var pageSize = cat.page_size_preview || 15;
-                var url = WORKER_URL + cat.url + '?page=1&page_size=' + pageSize;
+                if (cat.tmdbFree && !CONFIG.tmdbFreeCatalogs) { left--; rows[idx] = null; if (left === 0) finish(); return; }
+                var url = WORKER_URL + cat.url + '?page=1&page_size=' + pageSize +
+                    (cat.tmdbFree ? '&region=' + encodeURIComponent(CONFIG.watchRegion || 'MD') : '');
 
                 self._fetchRaw(url, function (data) {
                     var unique = forceCardType(cat, dedupClient(cat.url, data.results, true));
@@ -330,7 +348,8 @@
             CATEGORIES.forEach(function (c) { if (c.url === catUrl) meta = c; });
             var pageSize = params.page_size || (meta && meta.page_size) || 15;
 
-            var url = WORKER_URL + catUrl + '?page=' + page + '&page_size=' + pageSize;
+            var url = WORKER_URL + catUrl + '?page=' + page + '&page_size=' + pageSize +
+                (meta && meta.tmdbFree ? '&region=' + encodeURIComponent(CONFIG.watchRegion || 'MD') : '');
 
             self._fetchRaw(
                 url,
@@ -5209,6 +5228,97 @@ if (Lampa.Listener && Lampa.Listener.follow) {
     }
 
     // ================================================================
+    //  ДОПОЛНЕНИЯ LAMPA / WEBOS (опциональная загрузка)
+    // ================================================================
+    var ADDON_COMPONENT = 'v10_addons';
+    var ADDONS = [
+        {
+            name: 'Skip Intro',
+            description: 'Пропуск заставок, recap и титров; тестировался на LG webOS.',
+            url: 'https://emoorpheus.github.io/lampa-skip-intro/autoskip.js'
+        },
+        {
+            name: 'Adaptive Subtitles',
+            description: 'Автонастройка яркости субтитров для HDR / Dolby Vision / HLG; поддержка LG webOS.',
+            url: 'https://emoorpheus.github.io/lampa-adaptive-subtitles/adaptive_subs.js'
+        },
+        {
+            name: 'WebOS/Tizen Torrents (Etor)',
+            description: 'Дополнительная поддержка торрентов на LG webOS и Samsung Tizen.',
+            url: 'https://bylampa.github.io/etor.js'
+        },
+        {
+            name: 'Cardify',
+            description: 'Альтернативное оформление карточек фильмов и сериалов.',
+            url: 'https://lampaplugins.github.io/store/cardify.js'
+        },
+        {
+            name: 'Рейтинги КиноПоиск + IMDb',
+            description: 'Дополнительные рейтинги в карточках. Не устанавливайте вместе с другим плагином рейтингов.',
+            url: 'https://nb557.github.io/plugins/rating.js'
+        },
+        {
+            name: 'TorrServer Settings',
+            description: 'Настройки TorrServer (кэш, сеть, диск и другие параметры) прямо в Lampa.',
+            url: 'https://lampaplugins.github.io/store/pavelpikta/torrserver-settings.js'
+        },
+        {
+            name: 'Магазин LampaPlugins',
+            description: 'Каталог других расширений Lampa; устанавливайте только проверенные дополнения.',
+            url: 'https://lampaplugins.github.io/store/store.js'
+        }
+    ];
+
+    function loadAddon(addon) {
+        try {
+            window.v10_addon_loaded = window.v10_addon_loaded || {};
+            if (window.v10_addon_loaded[addon.url]) {
+                noty(addon.name + ': уже загружен в этой сессии');
+                return;
+            }
+            var script = document.createElement('script');
+            script.type = 'text/javascript';
+            script.async = true;
+            script.src = addon.url;
+            script.onload = function () {
+                window.v10_addon_loaded[addon.url] = true;
+                noty(addon.name + ': загружен. Если плагин не появился, перезапустите Lampa.');
+            };
+            script.onerror = function () {
+                delete window.v10_addon_loaded[addon.url];
+                noty('Не удалось загрузить ' + addon.name + '. Проверьте интернет и доступность сайта.');
+            };
+            window.v10_addon_loaded[addon.url] = 'loading';
+            (document.head || document.getElementsByTagName('head')[0] || document.documentElement).appendChild(script);
+        } catch (e) {
+            noty('Ошибка загрузки дополнения: ' + addon.name);
+            console.warn('[V10 addons]', e);
+        }
+    }
+
+    function addAddonSettings() {
+        try {
+            Lampa.SettingsApi.addComponent({
+                component: ADDON_COMPONENT,
+                name: 'Дополнения V10 / webOS',
+                icon: '<svg height="60" viewBox="0 0 24 24" width="60" fill="currentColor"><path d="M10 2H14V5H17V9H20V13H17V17H14V20H10V17H7V13H4V9H7V5H10V2ZM10 7V10H7V12H10V15H12V12H15V10H12V7H10Z"/></svg>'
+            });
+            ADDONS.forEach(function (addon, index) {
+                Lampa.SettingsApi.addParam({
+                    component: ADDON_COMPONENT,
+                    param: { name: 'v10_addon_' + index, type: 'button', default: '' },
+                    field: { name: addon.name, description: addon.description },
+                    onRender: function (item) {
+                        item.on('hover:enter', function () { loadAddon(addon); });
+                    }
+                });
+            });
+        } catch (e) {
+            console.warn('[V10 addons] settings error:', e);
+        }
+    }
+
+    // ================================================================
     //  МЕНЮ
     // ================================================================
     function buildMenuItem(action, text, svg, onEnter) {
@@ -5309,6 +5419,7 @@ if (Lampa.Listener && Lampa.Listener.follow) {
         safe('V10 source', function () { Lampa.Api.sources[SOURCE_NAME] = new RutorApiService(); });
         safe('TorrServer', function () { TS.init(); });
         safe('Parsers',    function () { PARSERS.init(); });
+        safe('Дополнения', function () { addAddonSettings(); });
 
         if (CONFIG.lumio) {
             safe('Lumio', function () { initLumio(); });
